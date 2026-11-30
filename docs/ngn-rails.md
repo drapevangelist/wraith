@@ -107,6 +107,7 @@ Wraith-assigned codes (the closed set; see `RAIL_ERROR_CODES` in
 | `invalid_nin_format` | A NIN is not 11 digits — the same code from our check and Linq's (400). |
 | `idempotency_conflict` | The `idempotencyKey` was used for a different request (409). |
 | `unauthorized` | No order access token on `GET /offramp/orders/:orderId` (401). |
+| `forbidden` | Authenticated but not allowed — the metrics scrape token or the OPA policy refused the request (403). |
 | `order_not_found` | Unknown id, malformed id, or a token that is not its — indistinguishable (404). |
 | `provider_rejected` | The provider refused (4xx) with no usable code of its own. |
 | `provider_error` | The provider failed (5xx) with no usable code of its own (answered as 502). |
@@ -453,6 +454,47 @@ through unchanged** — that is Linq telling us something true about the request
 (an unverified customer, an order that is not yours), and papering over it with
 a last-known row would turn "this order is not yours" into a status page.
 
+**The stale body has the live answer's shape.** It is built field by field in
+the live field names for the rail — never by spreading the record, whose
+column names (`amountNGN`, `kind`, …) are not the provider's and which carries
+fields no caller should receive (`walletAddress`, `rate`, the settled amounts,
+`txHash`). Fields the record does not hold are left out, not invented.
+
+A stale bill (`GET /ngn/bills/:orderId`):
+
+```json
+{ "orderId": "…", "customerRef": "…",
+  "status": "settled (completed)", "providerStatus": "settled",
+  "billCategory": "airtime",
+  "amountNgn": 1000, "amountStableCoin": 0.75,
+  "updated": "2026-10-02T18:00:00.000Z",
+  "stale": true, "reason": "Linq is unreachable; this is our last known status" }
+```
+
+- `status` is translated exactly as the live route translates it
+  (`billStatusForClients`), so a bill recorded as `settled` still ends the
+  bills screen's wait; the recorded word is kept as `providerStatus`.
+- The deposit `wallet`, `description` and `created` exist only in the
+  provider's answer and are omitted. The address the record holds for a bill
+  is the *refund* address, so it is not sent as `wallet`.
+- `updated` is the record's last update, in the live answer's name.
+
+A stale onramp order (`GET /ngn/onramp/orders/:orderId`):
+
+```json
+{ "orderId": "…", "customerRef": "…",
+  "status": "settled", "providerStatus": "settled",
+  "amount": 6, "amountNgn": 8137,
+  "stale": true, "reason": "Linq is unreachable; this is our last known status" }
+```
+
+- `status` is the recorded word, as the live onramp route sends it, with the
+  same word as `providerStatus`.
+- `amount` is the stablecoin amount under the live status answer's name (the
+  record calls it `amountStableCoin`).
+- The bank details (`bankName`, `accountNumber`, `accountName`) exist only in
+  the provider's answer and are omitted.
+
 Recording happens *after* the response is sent and never throws. The user is
 holding bank details or a deposit address they need; our bookkeeping must not
 stand between them and that. If the write fails, it is logged loudly and the
@@ -476,10 +518,14 @@ id belongs to": the offramp table first, then `NgnOrder`. An id in neither is
 logged and ignored; nothing here creates a row, because an event for an order we
 never placed is not ours to act on.
 
-Reconciliation is idempotent per event — it writes settled figures to a row keyed
-on the order id, so a redelivery writes the same values rather than
-double-counting. It is not order-safe: a late redelivery of an earlier event wins
-until the next status poll ([idempotency.md](./idempotency.md)). The 200 is sent *before* reconciling, because Linq times out at
+Reconciliation is idempotent per event and order-safe for finished orders — it
+writes settled figures to a row keyed on the order id, ignores late non-terminal
+events (such as `order.processing` arriving after `order.completed` or
+`order.failed`) with a single log line so status, settled amounts and
+`orders_terminal_total` stay intact, and still lets through subsequent terminal
+statuses (`refunded`), failure endings (`rejected`), and refunds/reversals in
+progress (`refund_pending` — updating status for the sweep first and recording a
+money failure when the final ending arrives; [idempotency.md](./idempotency.md)). The 200 is sent *before* reconciling, because Linq times out at
 10 seconds and marks the delivery failed, and a database write on a throttled
 instance can outlast that.
 

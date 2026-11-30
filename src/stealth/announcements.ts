@@ -14,10 +14,76 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../db";
 import { resolveNetwork, type Network } from "../network";
 import type { RawEvent } from "../rpc";
-import { decodeCursor, encodeCursor } from "../lib/odata";
 
 export const STEALTH_ANNOUNCEMENT_VERSION = 1;
 export const ANNOUNCEMENT_TOPIC_SYMBOL = "announce";
+
+/**
+ * The stealth-announcer contracts to read announcements from (#1320).
+ *
+ * Empty unless configured, and then nothing is stored or served: an
+ * announcement is only believed when it comes from one of these.
+ */
+export function resolveStealthAnnouncerContractIds(network?: Network): string[] {
+  const suffix = resolveNetwork(network).toUpperCase();
+  const raw =
+    process.env[`STEALTH_ANNOUNCER_CONTRACT_IDS_${suffix}`] ||
+    process.env.STEALTH_ANNOUNCER_CONTRACT_IDS ||
+    "";
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * The events in a batch that are announcements from a configured announcer.
+ *
+ * The topic shape alone is not enough. The indexer also watches token and NFT
+ * contracts, and any contract can emit an event with an `announce` topic. If
+ * those were stored, anyone could write rows into the feed every wallet scans.
+ */
+export function announcementEventsFrom(events: RawEvent[], announcerContractIds: Iterable<string>): RawEvent[] {
+  const announcers = new Set(announcerContractIds);
+  if (announcers.size === 0) return [];
+  return events.filter((raw) => announcers.has(raw.contractId) && isAnnouncementEvent(raw));
+}
+
+/**
+ * Where a page ended: the ledger and row id of its last announcement.
+ *
+ * Both, because pages are ordered by (ledger, id). A cursor of the id alone
+ * skips rows: an announcement stored late (a backfill, a retried chunk) has an
+ * early ledger and a high id, or the reverse, and a client paging by id would
+ * step over it. For this feed a skipped row is a payment nobody finds.
+ */
+export interface AnnouncementCursor {
+  ledger: number;
+  id: number;
+}
+
+export function encodeAnnouncementCursor(cursor: AnnouncementCursor): string {
+  return Buffer.from(JSON.stringify({ ledger: cursor.ledger, id: cursor.id }), "utf8").toString("base64url");
+}
+
+/** The cursor, or null when it is not one this feed issued. */
+export function decodeAnnouncementCursor(cursor: string): AnnouncementCursor | null {
+  try {
+    const decoded = JSON.parse(Buffer.from(cursor.trim(), "base64url").toString("utf8"));
+    const ok = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0;
+    if (decoded && typeof decoded === "object" && ok(decoded.ledger) && ok(decoded.id)) {
+      return { ledger: decoded.ledger, id: decoded.id };
+    }
+  } catch {
+    /* not a cursor */
+  }
+  return null;
+}
+
+/** Thrown for a cursor this feed did not issue. A bad cursor is an error, never a silent first page. */
+export class InvalidAnnouncementCursor extends Error {
+  constructor() {
+    super("cursor is not a cursor this feed issued");
+    this.name = "InvalidAnnouncementCursor";
+  }
+}
 
 export interface StealthAnnouncementRecord {
   id?: number;
@@ -184,8 +250,12 @@ export async function queryAnnouncements(
   }
 
   if (params.cursor) {
-    const cursorId = decodeCursor(params.cursor);
-    where.id = { gt: cursorId };
+    const cursor = decodeAnnouncementCursor(params.cursor);
+    // Falling back to the first page would make a scanning client start over
+    // and loop for ever.
+    if (!cursor) throw new InvalidAnnouncementCursor();
+    // Strictly after (ledger, id), matching the ordering below.
+    where.OR = [{ ledger: { gt: cursor.ledger } }, { ledger: cursor.ledger, id: { gt: cursor.id } }];
   }
 
   const rows = await prisma.stealthAnnouncement.findMany({
@@ -198,7 +268,10 @@ export async function queryAnnouncements(
   const pageRows = hasMore ? rows.slice(0, limit) : rows;
   const nextCursor =
     hasMore && pageRows.length > 0
-      ? encodeCursor(pageRows[pageRows.length - 1].id)
+      ? encodeAnnouncementCursor({
+          ledger: pageRows[pageRows.length - 1].ledger,
+          id: pageRows[pageRows.length - 1].id,
+        })
       : null;
 
   return {

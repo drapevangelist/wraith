@@ -3,7 +3,7 @@ import { parseOr400 } from "../openapi/validation";
 import { announcementsQuerySchema } from "../openapi/schemas";
 import { requestNetwork } from "../middleware/network";
 import { privacyGuardMiddleware } from "../middleware/privacyGuard";
-import { queryAnnouncements } from "../stealth/announcements";
+import { InvalidAnnouncementCursor, queryAnnouncements } from "../stealth/announcements";
 
 export function createAnnouncementsRouter(): Router {
   const router = Router();
@@ -38,6 +38,10 @@ export function createAnnouncementsRouter(): Router {
         hasMore: page.hasMore,
       });
     } catch (err) {
+      if (err instanceof InvalidAnnouncementCursor) {
+        res.status(400).json({ error: "cursor is not valid. Use the nextCursor from the previous page.", code: "invalid_cursor" });
+        return;
+      }
       next(err);
     }
   });
