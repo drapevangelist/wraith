@@ -237,13 +237,11 @@ export async function queryAnnouncements(
   const net = resolveNetwork(params.network);
   const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
 
-  const where: Prisma.StealthAnnouncementWhereInput = {
-    network: net,
-    ledger: {
-      gte: params.fromLedger,
-      ...(params.toLedger !== undefined ? { lte: params.toLedger } : {}),
-    },
-  };
+  // Built in full rather than with a conditional spread: a key that arrives by
+  // spread is not checked against the type (#292).
+  const ledger: Prisma.IntFilter = { gte: params.fromLedger };
+  if (params.toLedger !== undefined) ledger.lte = params.toLedger;
+  const where: Prisma.StealthAnnouncementWhereInput = { network: net, ledger };
 
   if (params.viewTag !== undefined) {
     where.viewTag = params.viewTag;
