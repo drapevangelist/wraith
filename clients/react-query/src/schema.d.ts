@@ -109,7 +109,7 @@ export interface paths {
                     /** @description Network to read from. Defaults to the deployment's configured network. May also be sent as the X-Network header; the query parameter wins. */
                     network?: "testnet" | "mainnet" | null;
                     /** @description Max acceptable ledger lag */
-                    maxLag?: number;
+                    maxLag?: number | null;
                 };
                 header?: never;
                 path?: never;
@@ -681,7 +681,7 @@ export interface paths {
                     /** @description Comma-separated list of event types */
                     eventType?: string[] | null;
                     /** @description Page size */
-                    limit?: number;
+                    limit?: number | null;
                     /** @description Pagination offset */
                     offset?: number | null;
                     /** @description Opaque pagination cursor */
@@ -824,7 +824,7 @@ export interface paths {
                     /** @description Comma-separated list of event types */
                     eventType?: string[] | null;
                     /** @description Page size */
-                    limit?: number;
+                    limit?: number | null;
                     /** @description Pagination offset */
                     offset?: number | null;
                     /** @description Opaque pagination cursor */
@@ -967,7 +967,7 @@ export interface paths {
                     /** @description Comma-separated list of event types */
                     eventType?: string[] | null;
                     /** @description Page size */
-                    limit?: number;
+                    limit?: number | null;
                     /** @description Pagination offset */
                     offset?: number | null;
                     /** @description Opaque pagination cursor */
@@ -1672,7 +1672,7 @@ export interface paths {
                     /** @description Comma-separated list of event types */
                     eventType?: string[] | null;
                     /** @description Page size */
-                    limit?: number;
+                    limit?: number | null;
                     /** @description Pagination offset */
                     offset?: number | null;
                     /** @description Opaque pagination cursor */
@@ -2106,7 +2106,7 @@ export interface paths {
                 query?: {
                     status?: "pending" | "success" | "failed";
                     /** @description Page size */
-                    limit?: number;
+                    limit?: number | null;
                     /** @description Pagination offset */
                     offset?: number | null;
                 };
@@ -2222,7 +2222,7 @@ export interface paths {
                     /** @description Host function name to filter by */
                     functionName?: string | null;
                     /** @description Page size */
-                    limit?: number;
+                    limit?: number | null;
                     /** @description Pagination offset */
                     offset?: number | null;
                 };
@@ -2345,7 +2345,7 @@ export interface paths {
                     fromLedger?: number | null;
                     toLedger?: number | null;
                     /** @description Page size */
-                    limit?: number;
+                    limit?: number | null;
                     /** @description Pagination offset */
                     offset?: number | null;
                     /** @description Opaque pagination cursor */
@@ -2574,7 +2574,7 @@ export interface paths {
                     window?: "1h" | "24h" | "7d";
                     by?: "transfers" | "volume";
                     /** @description Page size */
-                    limit?: number;
+                    limit?: number | null;
                     /** @description Pagination offset */
                     offset?: number | null;
                 };
