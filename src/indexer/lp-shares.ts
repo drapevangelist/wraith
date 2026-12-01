@@ -85,15 +85,47 @@ export function resolveLpPoolIds(network?: Network): string[] {
  * known-pool set when a loop starts. Without this, a restart would forget which
  * contracts are pools and silently stop recording their bare mint/burn events
  * until the next explicit deposit came through.
+ *
+ * Reads from the durable `KnownLpPool` registry (which survives
+ * `pruneOldTransfers`) and unions any `poolId` values already present in
+ * `LpShareTransfer` so deployments upgrading from before `KnownLpPool` existed
+ * retain previously observed pools.
  */
 export async function loadKnownLpPools(network?: Network): Promise<string[]> {
   const net = resolveNetwork(network);
-  const rows = await prisma.lpShareTransfer.findMany({
-    where: { network: net },
-    select: { poolId: true },
-    distinct: ["poolId"],
-  });
-  return rows.map((r) => r.poolId);
+  const [registryRows, transferRows] = await Promise.all([
+    prisma.knownLpPool.findMany({
+      where: { network: net },
+      select: { poolId: true },
+    }),
+    prisma.lpShareTransfer.findMany({
+      where: { network: net },
+      select: { poolId: true },
+      distinct: ["poolId"],
+    }),
+  ]);
+
+  const known = new Set(registryRows.map((r) => r.poolId));
+  const missingFromRegistry: string[] = [];
+  for (const row of transferRows) {
+    if (!known.has(row.poolId)) {
+      known.add(row.poolId);
+      missingFromRegistry.push(row.poolId);
+    }
+  }
+
+  // Best-effort backfill of legacy LpShareTransfer pools into KnownLpPool so
+  // they survive the next retention prune even if no new deposits arrive.
+  if (missingFromRegistry.length > 0) {
+    await prisma.knownLpPool
+      .createMany({
+        data: missingFromRegistry.map((poolId) => ({ network: net, poolId })),
+        skipDuplicates: true,
+      })
+      .catch(() => undefined);
+  }
+
+  return [...known];
 }
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -284,9 +316,10 @@ export function parseLpShareEvents(
 // ─── Persistence ────────────────────────────────────────────────────────────
 
 /**
- * Idempotently insert LP-share transfers. Conflicts on `eventId` are ignored —
- * replaying an overlapping ledger range never duplicates a row. Returns the
- * number of rows newly inserted.
+ * Idempotently insert LP-share transfers and durably record each pool in
+ * `KnownLpPool` so pool identity outlives `RETENTION_DAYS` pruning.
+ * Conflicts on `eventId` are ignored — replaying an overlapping ledger range
+ * never duplicates a row. Returns the number of rows newly inserted.
  */
 export async function upsertLpShareTransfers(
   records: LpShareTransferRecord[],
@@ -295,10 +328,17 @@ export async function upsertLpShareTransfers(
   if (records.length === 0) return 0;
 
   const net = resolveNetwork(network);
-  const result = await prisma.lpShareTransfer.createMany({
-    data: records.map((record) => ({ ...record, network: net })),
-    skipDuplicates: true,
-  });
+  const uniquePools = [...new Set(records.map((record) => record.poolId))];
+  const [result] = await Promise.all([
+    prisma.lpShareTransfer.createMany({
+      data: records.map((record) => ({ ...record, network: net })),
+      skipDuplicates: true,
+    }),
+    prisma.knownLpPool.createMany({
+      data: uniquePools.map((poolId) => ({ network: net, poolId })),
+      skipDuplicates: true,
+    }),
+  ]);
 
   return result.count;
 }

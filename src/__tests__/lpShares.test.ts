@@ -9,15 +9,28 @@
  */
 
 import { describe, it, expect, jest, beforeEach } from "@jest/globals";
-import { xdr, Address, nativeToScVal } from "@stellar/stellar-sdk";
+import { xdr, Address, nativeToScVal, StrKey } from "@stellar/stellar-sdk";
 
 // Mock the Prisma client before importing the module so `upsertLpShareTransfers`
-// exercises a fake `createMany`.
+// exercises fake `createMany` / `findMany` calls across `lpShareTransfer` and
+// `knownLpPool`.
 const createMany = jest.fn<
   (args: { data: unknown[]; skipDuplicates: boolean }) => Promise<{ count: number }>
 >();
+const lpFindMany = jest.fn<
+  (args: unknown) => Promise<Array<{ poolId: string }>>
+>();
+const knownPoolCreateMany = jest.fn<
+  (args: { data: Array<{ network: string; poolId: string }>; skipDuplicates: boolean }) => Promise<{ count: number }>
+>();
+const knownPoolFindMany = jest.fn<
+  (args: unknown) => Promise<Array<{ poolId: string }>>
+>();
 jest.mock("../db", () => ({
-  prisma: { lpShareTransfer: { createMany } },
+  prisma: {
+    lpShareTransfer: { createMany, findMany: lpFindMany },
+    knownLpPool: { createMany: knownPoolCreateMany, findMany: knownPoolFindMany },
+  },
 }));
 
 import {
@@ -26,6 +39,8 @@ import {
   parseLpShareEvent,
   parseLpShareEvents,
   upsertLpShareTransfers,
+  loadKnownLpPools,
+  resolveLpPoolIds,
   type LpShareTransferRecord,
 } from "../indexer/lp-shares";
 import type { RawEvent } from "../rpc";
@@ -108,6 +123,12 @@ function makeSwapEvent(): RawEvent {
 
 beforeEach(() => {
   createMany.mockReset();
+  lpFindMany.mockReset().mockResolvedValue([]);
+  knownPoolCreateMany.mockReset().mockResolvedValue({ count: 0 });
+  knownPoolFindMany.mockReset().mockResolvedValue([]);
+  delete process.env.LP_POOL_CONTRACT_IDS;
+  delete process.env.LP_POOL_CONTRACT_IDS_TESTNET;
+  delete process.env.LP_POOL_CONTRACT_IDS_MAINNET;
 });
 
 // ─── extractShares ────────────────────────────────────────────────────────────
@@ -339,5 +360,80 @@ describe("pool-signal gating (#136)", () => {
 
     const [args] = createMany.mock.calls[0] as [{ data: Array<{ network: string }> }];
     expect(args.data[0].network).toBe("mainnet");
+    expect(knownPoolCreateMany).toHaveBeenCalledWith({
+      data: [{ network: "mainnet", poolId: POOL }],
+      skipDuplicates: true,
+    });
+  });
+
+  it("remembers a pool across a retention prune and restart via KnownLpPool (#443)", async () => {
+    const knownByNetwork = new Map<string, Set<string>>();
+    const transferRows: Array<{ network: string; poolId: string }> = [];
+
+    createMany.mockImplementation(async ({ data }) => {
+      for (const row of data as Array<{ network: string; poolId: string }>) {
+        transferRows.push({ network: row.network, poolId: row.poolId });
+      }
+      return { count: data.length };
+    });
+    knownPoolCreateMany.mockImplementation(async ({ data }) => {
+      for (const row of data) {
+        const set = knownByNetwork.get(row.network) ?? new Set<string>();
+        set.add(row.poolId);
+        knownByNetwork.set(row.network, set);
+      }
+      return { count: data.length };
+    });
+    knownPoolFindMany.mockImplementation(async (args) => {
+      const net = (args as { where: { network: string } }).where.network;
+      return [...(knownByNetwork.get(net) ?? [])].map((poolId) => ({ poolId }));
+    });
+    lpFindMany.mockImplementation(async (args) => {
+      const net = (args as { where: { network: string } }).where.network;
+      return transferRows.filter((r) => r.network === net).map((r) => ({ poolId: r.poolId }));
+    });
+
+    const records = parseLpShareEvents([makeDepositEvent(100n, "old-dep")]);
+    await upsertLpShareTransfers(records, "testnet");
+
+    // Simulate pruneOldTransfers deleting every LpShareTransfer older than RETENTION_DAYS.
+    transferRows.length = 0;
+
+    // Simulate restart: loadKnownLpPools still returns POOL for testnet (not mainnet).
+    const reloadedTestnet = new Set(await loadKnownLpPools("testnet"));
+    const reloadedMainnet = new Set(await loadKnownLpPools("mainnet"));
+    expect(reloadedTestnet.has(POOL)).toBe(true);
+    expect(reloadedMainnet.has(POOL)).toBe(false);
+
+    // After restart, bare share mint/burn events from POOL are still recognised.
+    const afterRestart = parseLpShareEvents([makeShareMintEvent(25n, "post-prune-mint")], reloadedTestnet);
+    expect(afterRestart).toHaveLength(1);
+    expect(afterRestart[0].poolId).toBe(POOL);
+  });
+
+  it("backfills legacy LpShareTransfer pools into KnownLpPool when loading", async () => {
+    lpFindMany.mockResolvedValue([{ poolId: POOL }]);
+    knownPoolFindMany.mockResolvedValue([]);
+
+    const loaded = await loadKnownLpPools("testnet");
+
+    expect(loaded).toEqual([POOL]);
+    expect(knownPoolCreateMany).toHaveBeenCalledWith({
+      data: [{ network: "testnet", poolId: POOL }],
+      skipDuplicates: true,
+    });
+  });
+});
+
+describe("resolveLpPoolIds", () => {
+  it("prefers the per-network variable and falls through when it is empty", () => {
+    const sharedPool = StrKey.encodeContract(Buffer.alloc(32, 11));
+    const mainnetPool = StrKey.encodeContract(Buffer.alloc(32, 12));
+    process.env.LP_POOL_CONTRACT_IDS = sharedPool;
+    process.env.LP_POOL_CONTRACT_IDS_TESTNET = "";
+    process.env.LP_POOL_CONTRACT_IDS_MAINNET = mainnetPool;
+
+    expect(resolveLpPoolIds("testnet")).toEqual([sharedPool]);
+    expect(resolveLpPoolIds("mainnet")).toEqual([mainnetPool]);
   });
 });
