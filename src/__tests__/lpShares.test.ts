@@ -426,6 +426,24 @@ describe("pool-signal gating (#136)", () => {
 });
 
 describe("resolveLpPoolIds", () => {
+  it("drops a value that is not a contract address, and warns once", () => {
+    const good = StrKey.encodeContract(Buffer.alloc(32, 13));
+    // A classic account address and a truncated id: both are things a person
+    // pastes by mistake, and neither may reach the RPC watch list.
+    const account = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
+    process.env.LP_POOL_CONTRACT_IDS_TESTNET = `${good}, ${account} ,CBADPOOL`;
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    try {
+      expect(resolveLpPoolIds("testnet")).toEqual([good]);
+      expect(resolveLpPoolIds("testnet")).toEqual([good]);
+      // Two bad values, each reported once across both calls.
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("prefers the per-network variable and falls through when it is empty", () => {
     const sharedPool = StrKey.encodeContract(Buffer.alloc(32, 11));
     const mainnetPool = StrKey.encodeContract(Buffer.alloc(32, 12));

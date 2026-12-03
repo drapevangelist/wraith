@@ -1451,6 +1451,8 @@ If `HORIZON_URL` is set, the indexer checks the RPC source first and switches to
 
 To index a liquidity pool, list its contract ID in `LP_POOL_CONTRACT_IDS` (or `LP_POOL_CONTRACT_IDS_TESTNET` / `LP_POOL_CONTRACT_IDS_MAINNET` for per-network configuration — the per-network variable wins when non-empty and an empty per-network variable falls through to `LP_POOL_CONTRACT_IDS`). Putting a pool in `LP_POOL_CONTRACT_IDS` both adds it to the RPC watch list so its events are fetched and marks it as a known pool from startup, which is required for pools that only emit bare SEP-41 `mint`/`burn` share events. Contracts that emit explicit `deposit`/`withdraw` events also register themselves in the durable `KnownLpPool` table when observed (still requiring them to be in the RPC watch list), so pool recognition survives `RETENTION_DAYS` pruning and restarts. A pool's own share `mint` and `burn` events are also stored as ordinary token transfers (`TokenTransfer`).
 
+**Cost on mainnet.** There is no cap on how many pools are listed or on how fast one emits: every event from a listed pool is fetched and written as a row. A single busy mainnet contract can fill the database, so add mainnet pools one at a time and watch the database after each. A value that is not a valid contract address is ignored with a warning in the log.
+
 ### Mainnet RPC Providers
 
 | Provider           | URL pattern                                               |
